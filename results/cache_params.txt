@@ -1,0 +1,2 @@
+L1 48K line=64 ways=12 sets=64
+L2 1024K line=64 ways=16 sets=1024
