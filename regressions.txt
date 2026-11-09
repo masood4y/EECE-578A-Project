@@ -1,0 +1,23 @@
+echo "M,K,N,Mt,Nt,Kt,status,median_s,iqr_s,gflops,max_rel_err" > results/sanity_1024.csv
+for t in "0 0 0" "16 16 16" "32 32 32" "64 64 64"; do
+  CORE=4 scripts/run.sh 1024 1024 1024 $t | tee -a results/sanity_1024.csv
+done
+
+
+
+
+KEEP=1 REPS=1 WARMUP=0 CORE=4 scripts/run.sh 1024 1024 1024 32 32 32 > /dev/null
+clang-19 -O3 -march=native -c build/1024x1024x1024_t32x32x32/mm.ll -o /dev/null \
+  -Rpass=loop-vectorize -Rpass-missed=loop-vectorize 2>&1 | head
+
+
+
+
+CORE=4 scripts/run.sh 1088 1088 1088 32 32 32
+CORE=4 scripts/run.sh 1088 1088 1088 64 64 64
+KEEP=1 REPS=3 WARMUP=1 CORE=4 scripts/run.sh 1024 1024 1024 64 64 64 > /dev/null
+for t in 32 64; do
+  echo "== tile $t"
+  taskset -c 4 perf stat -e cycles,instructions,L1-dcache-load-misses,dTLB-load-misses \
+    build/1024x1024x1024_t${t}x${t}x${t}/harness 1024 1024 1024 3 1
+done
