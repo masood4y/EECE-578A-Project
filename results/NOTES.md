@@ -1,6 +1,6 @@
 # Results notes
 
-Running log of findings for the EECE 578A project (cache-model-driven tile-size
+Running log of findings for the EECE 578 project (cache-model-driven tile-size
 selection in MLIR). Numbers are GFLOP/s unless stated; higher is better.
 
 ## Setup
@@ -169,3 +169,71 @@ Goto/BLIS design. Larger tiles (256) could not be tested at 2176 because
 3. **Larger shapes:** 3072/4096 and non-power-of-two partners, where B no
    longer fits in L3.
 4. Shape list, candidate generator and sweep driver (week 2 tasks 2–5).
+
+## Week 2 results
+
+### 6. Full sweep: tile choice matters on large shapes; L2-fit is a strong baseline
+
+Sweep: 12 shapes, 1967 candidates (Mt multiple of 8, Nt of 32, tiles divide
+the shape, working set ≤ 1 MiB), all passing. Full tables:
+`results/analysis.md`; raw data: `results/sweep.csv`.
+
+- Best tile vs no cache tile: 1.3–2.8× on large shapes (2.0× at 2176³,
+  2.8× at 2304³, 2.5× at 2560³); 1.02–1.04× on the true controls.
+- Baseline geometric-mean regret vs the best measured tile:
+  no cache tile 56%, fixed 32³ 32%, fixed 64³ 18%, L1-fit 18%, **L2-fit 8%**.
+- Every conflict-affected shape (2048³, 4096³, 3072³, both 4096-wide
+  non-square shapes, 128×768×3072) is fastest with **Kt = 8**. Square
+  baselines cannot pick that, which is where L2-fit loses (up to 38%).
+- 128×768×3072 was labelled a control but behaves like a conflict shape:
+  B's rows are 3072 floats = 12 KiB apart, a multiple of 4 KiB. Regrouped
+  as `conflict` in `shapes.txt`.
+- At 2176³, Mt matters much more than Nt (heatmap at Kt = 128:
+  Mt 8 → 128 doubles GFLOP/s; Nt barely changes it).
+- Unexplained anomaly: 2176³ with tile 16×64×128 runs at 47 GFLOP/s
+  (reproduced) vs 85–87 for 16×32×128 and 16×128×128. Not near any
+  strategy's pick; cause not investigated.
+
+### 7. Model prototype beats every baseline: 2% geometric-mean regret
+
+`scripts/model.py` picks one tile per shape from the model alone, then looks
+up its measured runtime. Output: `results/model_eval.md`.
+
+| Strategy | Geo-mean regret | Worst shape |
+|---|---|---|
+| L1-fit (square) | 18% | 50% |
+| L2-fit (square) | 8% | 38% |
+| v1: capacity (α = 0.75 of L2) + traffic Q | 6% | 14% |
+| v2: + exact L1 conflict check | 3% | 9% |
+| **v2b: + prefer largest Kt on ties** | **2%** | **7%** |
+| v3: v2 + L2 conflict check | 3% | 9% |
+
+- **The L1 conflict check is where the model wins.** It checks the register
+  kernel's strips (A: 8 × Kt, B: Kt × 32) separately and rejects a tile if
+  any L1 set would hold more lines than its 12 ways. On every conflict shape
+  it allows only Kt = 8, matching the measured best (0% regret on those).
+- **The limit was not tuned.** Slack 1.0 (exactly the number of ways) is
+  the physically motivated value; slack 1.34 or 1.5 let Kt = 16 through and
+  fall back to v1's 6%.
+- **Kt cancels out of the traffic formula** (apart from line rounding), so
+  the formula alone cannot choose Kt; ties decide it. v2b breaks ties toward
+  the largest allowed Kt, because the register kernel loads and stores its
+  C block once per k block. This fixed 2176³ (9% → 3%) and 2304³
+  (6% → 1%) and made no shape worse.
+- **The L2 conflict check does not help** (v3), consistent with L2 set bits
+  depending on physical page placement. Kept as an ablation only.
+- **Traffic ranks tiles well where tiling matters:** Spearman ρ between
+  predicted traffic and runtime is 0.75–0.93 on the large shapes, and weak
+  on the controls, where all tiles are within a few percent.
+
+**Caveat:** v2b's tie-break was chosen after seeing v2's misses. It is a
+single mechanism-based rule, not a tuned number, but it still needs a
+held-out test: new shapes (e.g. 2432³, 2816³, 1536³, 5120×1024×5120),
+swept and evaluated with the model unchanged.
+
+## Next steps (week 3)
+
+1. Port v2b to the MLIR pass `--select-tile-sizes`; FileCheck tests use the
+   prototype's picks as expected values.
+2. Held-out shapes (week 4), Coleman–McKinley baseline (week 4).
+3. Partial tiles (masked vectorization), deferred.
