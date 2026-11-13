@@ -6,6 +6,9 @@ Usage:
   scripts/model.py --alpha 0.75       capacity fraction of L2 (default 0.75)
   scripts/model.py --l1-slack 1.0     an L1 set may hold up to slack x ways
                                       lines from one strip (default 1.0)
+  scripts/model.py --picks [FILE]     print the v2b pick for every shape in
+                                      FILE (default shapes.txt) as
+                                      "M K N Mt Nt Kt"; no sweep data needed
 
 Note: tuning --alpha or --l1-slack on the same sweep you evaluate on makes
 the result look better than it is. Pick values on some shapes and report
@@ -187,6 +190,14 @@ def main(argv):
         alpha = float(argv[argv.index("--alpha") + 1])
     if "--l1-slack" in argv:
         L1_SLACK = float(argv[argv.index("--l1-slack") + 1])
+    if "--picks" in argv:
+        i = argv.index("--picks")
+        path = argv[i + 1] if i + 1 < len(argv) and not argv[i + 1].startswith("--") \
+            else os.path.join(HERE, "shapes.txt")
+        for M, K, N, _ in cand.read_shapes(path):
+            t = pick((M, K, N), alpha, True, False, large_kt=True) or (0, 0, 0)
+            print(M, K, N, *t)
+        return 0
     runs = load(os.path.join(ROOT, "results", "sweep.csv"))
     meta = {(m, k, n): g for m, k, n, g in cand.read_shapes(os.path.join(HERE, "shapes.txt"))}
     order = [s for s in meta if s in runs] + sorted(s for s in runs if s not in meta)

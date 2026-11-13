@@ -13,7 +13,7 @@
 
 512  512  512  control
 1088 1088 1088 control
-128  768  3072 control      # transformer feed-forward (up), seq 128
+128  768  3072 conflict     # transformer feed-forward (up), seq 128; B rows 12 KiB apart
 128  3072 768  control      # transformer feed-forward (down), seq 128
 
 2048 2048 2048 pow2
