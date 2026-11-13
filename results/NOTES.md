@@ -160,15 +160,16 @@ Goto/BLIS design. Larger tiles (256) could not be tested at 2176 because
 - This moves part of the proposal's 125% goal (two-level tiling) into the
   core plan; raise it at the week 3 check-in.
 
-## Open questions and next steps
+## Open questions from week 1 (status)
 
-1. **Partial tiles:** support tiles that do not divide the dimension (masked
-   vectorization), needed for 256-wide tiles at 2176 and for PolyBench shapes.
-2. **Confirm with counters:** L1/L2 misses for the 1024 Kt effect and for
-   2176 tiled vs untiled.
-3. **Larger shapes:** 3072/4096 and non-power-of-two partners, where B no
-   longer fits in L3.
-4. Shape list, candidate generator and sweep driver (week 2 tasks 2–5).
+1. **Partial tiles** (masked vectorization): deferred; shapes chosen to tile
+   evenly. Needed for PolyBench.
+2. **Confirm with counters** (L1/L2 misses for the 1024 Kt effect and for
+   2176 tiled vs untiled): not done; would strengthen the conflict
+   explanation in the report.
+3. **Larger shapes:** done (3072³, 4096³ and non-square 4096-wide shapes in
+   the sweep).
+4. **Shape list, candidate generator, sweep driver:** done (week 2).
 
 ## Week 2 results
 
@@ -231,9 +232,102 @@ single mechanism-based rule, not a tuned number, but it still needs a
 held-out test: new shapes (e.g. 2432³, 2816³, 1536³, 5120×1024×5120),
 swept and evaluated with the model unchanged.
 
-## Next steps (week 3)
+### 8. Where the optimum lands: L2, not L1
 
-1. Port v2b to the MLIR pass `--select-tile-sizes`; FileCheck tests use the
-   prototype's picks as expected values.
-2. Held-out shapes (week 4), Coleman–McKinley baseline (week 4).
-3. Partial tiles (masked vectorization), deferred.
+Working set of each shape's best measured tile, 4 × (Mt·Kt + Kt·Nt + Mt·Nt)
+bytes (from `results/analysis.md`):
+
+| Shape | Group | Best tile | Working set | Fits in | % of L2 |
+|---|---|---|---|---|---|
+| 512×512×512 | control | 128×256×512 | 896 KiB | L2 | 88% |
+| 1088×1088×1088 | control | 16×32×64 | 14 KiB | L1 | 1% |
+| 128×768×3072 | conflict | 128×512×8 | 276 KiB | L2 | 27% |
+| 128×3072×768 | control | 128×256×64 | 224 KiB | L2 | 22% |
+| 2048×2048×2048 | pow2 | 256×512×8 | 536 KiB | L2 | 52% |
+| 4096×4096×4096 | pow2 | 64×512×8 | 146 KiB | L2 | 14% |
+| 3072×3072×3072 | conflict | 256×512×8 | 536 KiB | L2 | 52% |
+| 2176×2176×2176 | noconflict | 128×128×128 | 192 KiB | L2 | 19% |
+| 2304×2304×2304 | noconflict | 256×256×64 | 384 KiB | L2 | 38% |
+| 2560×2560×2560 | noconflict | 256×512×32 | 608 KiB | L2 | 59% |
+| 4096×1024×4096 | nonsquare | 256×512×8 | 536 KiB | L2 | 52% |
+| 1024×4096×4096 | nonsquare | 256×512×8 | 536 KiB | L2 | 52% |
+
+- **11 of 12 best tiles are too big for L1 (48 KiB) and fit in L2**
+  (146–896 KiB). The one exception, 1088³, is a control shape where every
+  tile is within 29% and the cache tile barely matters.
+- With a register tile, L1 is handled by the inner kernel; the cache tile
+  that matters keeps a block of B in **L2**, as in the Goto/BLIS design.
+- The search space capped working sets at 1 MiB, but only the flat control
+  512³ comes close (88%), so the cap did not constrain the result. Most best
+  tiles use 14–59% of L2: filling L2 is not the goal, which matches the
+  model's α = 0.75 headroom.
+
+## Week 3 results
+
+### 9. The compiler pass picks and applies the tile end to end
+
+`tile-opt --select-tile-sizes` (out-of-tree MLIR 19 tool, `pass/`) runs the
+v2b model in C++ (`pass/TileSizeModel.cpp`) on each static f32
+`linalg.matmul`. Without options it records its pick as
+`tile_sizes_selected`; with `apply=true` it cache-tiles the op
+(`scf::tileUsingSCF`). `scripts/run.sh M K N auto` then adds the register
+tile, vectorizes and lowers as before.
+
+Verification:
+
+- **C++ port = Python prototype:** identical picks on the 12 benchmark
+  shapes and 3000 random shapes (`scripts/check_model_port.sh`).
+- **Regression tests** (`scripts/test_pass.sh`, 4 tests): expected picks
+  (generated from the prototype), skipped ops (f64, dynamic, no valid tile)
+  with and without `apply=true`, and the loop structure after tiling.
+- **End to end** (`scripts/check_auto.py`, `results/auto_check.md`): on all
+  12 shapes the pass picked the prototype's tile, every kernel passed the
+  correctness check, and speed matched the sweep's measurement of the same
+  tile (ratio 0.97–1.04).
+
+| Shape | Group | Pass picked | GFLOP/s (auto) | Same tile in sweep | Regret vs best |
+|---|---|---|---|---|---|
+| 512×512×512 | control | 256×512×16 | 126.8 | 124.9 | 5% |
+| 1088×1088×1088 | control | 64×64×64 | 134.4 | 129.2 | 1% |
+| 128×768×3072 | conflict | 128×512×8 | 74.7 | 74.7 | 0% |
+| 128×3072×768 | control | 128×256×32 | 128.8 | 128.2 | 0% |
+| 2048×2048×2048 | pow2 | 256×512×8 | 69.4 | 69.3 | 0% |
+| 4096×4096×4096 | pow2 | 256×512×8 | 53.6 | 54.3 | 3% |
+| 3072×3072×3072 | conflict | 256×512×8 | 70.2 | 70.0 | 0% |
+| 2176×2176×2176 | noconflict | 128×128×64 | 120.7 | 119.8 | 2% |
+| 2304×2304×2304 | noconflict | 256×256×32 | 124.2 | 122.8 | 0% |
+| 2560×2560×2560 | noconflict | 256×512×16 | 114.6 | 112.6 | −1% |
+| 4096×1024×4096 | nonsquare | 256×512×8 | 55.3 | 57.0 | 3% |
+| 1024×4096×4096 | nonsquare | 256×512×8 | 56.3 | 55.4 | −2% |
+
+Regret here is the fresh `auto` runtime vs the fastest tile in the sweep:
+about **1% geometric mean, 5% worst**, consistent with the prototype's 2%.
+
+**Measurement noise:** several regrets are slightly negative (down to −2%):
+the `auto` run beat the sweep's best on a different day. Run-to-run noise
+is therefore about ±3%, and regret differences smaller than that are not
+meaningful.
+
+## Changes from the proposal (to declare at the check-in)
+
+| Proposal | Now | Why |
+|---|---|---|
+| Model targets L1 (capacity + traffic in L1) | Capacity and traffic in L2, plus an exact L1 conflict check on the register kernel's strips | Finding 8: best tiles fit in L2, not L1. Finding 7: the L1 conflict check is what beats the baselines |
+| Single-level tiling | Cache tile (chosen by the model) + fixed 8×32×1 register tile, vectorized, C kept in registers | Finding 1: without it, tile size changed code generation (6.6 vs 53.5 GFLOP/s), swamping cache effects |
+| Vector-fit constraint | Built in: Mt a multiple of 8, Nt of 32 (the register tile) | Same as above |
+| PolyBench `gemm` (MEDIUM/LARGE/EXTRALARGE) | Deferred | Needs partial tiles (masked vectorization); shapes chosen to tile evenly instead |
+| ML shapes incl. 128×768×768 and 1×4096×4096 | 128×768×3072 and 128×3072×768 kept; the other two dropped | M = 1 cannot use an 8-row register tile; more large and conflict shapes added instead |
+| Square 256–2048 | 512, 1088, 2048, 4096, plus 2176, 2304, 2560, 3072 | Shapes that fit in cache are flat for every tile; large and padded shapes show the effects |
+| — | Added an L2-fit baseline | The strongest simple rule (8% regret); the honest bar for the model |
+| Conflict check in week 4 | Done in week 3 | Ahead of schedule |
+
+## Remaining work
+
+| Week | Work | Goal tier |
+|---|---|---|
+| 4 | Coleman–McKinley baseline (reimplement, evaluate on the sweep) | 100% |
+| 4 | Held-out shapes (e.g. 2432³, 2816³, 1536³, 5120×1024×5120): sweep, then evaluate the model unchanged; validates the v2b tie-break | 100% (rigour) |
+| 5 | Four plots: regret by shape, model accuracy (traffic vs runtime), search-landscape heatmaps, ablation | 100% |
+| 5 | Remaining metrics: pass compile time, kernel code size | 100% |
+| 6 | Stretch: second machine, two-level (L1 + L2) cache tiles, or partial tiles / PolyBench | 125% |
+| 7 | Final report and reproducible artifact | — |

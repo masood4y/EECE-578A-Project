@@ -29,6 +29,7 @@ import candidates as cand  # noqa: E402  (same folder)
 
 L1_BYTES = 48 * 1024
 L2_BYTES = 1024 * 1024
+L3_BYTES = 16 * 1024 * 1024
 
 
 def ws(mt, nt, kt):
@@ -166,18 +167,34 @@ def main(argv):
 
     # ---- Best tile and spread.
     md += ["", "## Best tile per shape", "",
-           "| Shape | Group | Best tile | Best GFLOP/s | No cache tile | Best ÷ no tile | Best ÷ worst |",
-           "|---|---|---|---|---|---|---|"]
+           "Working set = 4 × (Mt·Kt + Kt·Nt + Mt·Nt) bytes for the best tile; "
+           "*fits in* = the smallest cache level it fits (L1d 48 KiB, L2 1 MiB, "
+           "L3 16 MiB). Candidates were limited to working sets ≤ 1 MiB.", "",
+           "| Shape | Group | Best tile | Best GFLOP/s | No cache tile | Best ÷ no tile "
+           "| Best ÷ worst | Working set | Fits in | % of L2 |",
+           "|---|---|---|---|---|---|---|---|---|---|"]
+    level_count = {}
     for s in order:
         tiles = runs[s]
         bt = min(tiles, key=lambda t: tiles[t][0])
         worst = max(tiles, key=lambda t: tiles[t][0])
         none = tiles.get((0, 0, 0))
+        if bt == (0, 0, 0):
+            ws_cells = "– | – | –"
+            level_count["none"] = level_count.get("none", 0) + 1
+        else:
+            w = ws(*bt)
+            lvl = "L1" if w <= L1_BYTES else "L2" if w <= L2_BYTES else \
+                  "L3" if w <= L3_BYTES else "memory"
+            level_count[lvl] = level_count.get(lvl, 0) + 1
+            ws_cells = f"{w / 1024:.0f} KiB | {lvl} | {100 * w / L2_BYTES:.0f}%"
+        speed = (f"{none[2]:.1f} | {none[0] / tiles[bt][0]:.2f}×" if none else "– | –")
         md.append(f"| {shape_name(s)} | {shapes_meta.get(s, '')} | {fmt_tile(bt)} | "
-                  f"{tiles[bt][2]:.1f} | {none[2]:.1f} | {none[0] / tiles[bt][0]:.2f}× | "
-                  f"{tiles[worst][0] / tiles[bt][0]:.2f}× |" if none else
-                  f"| {shape_name(s)} | {shapes_meta.get(s, '')} | {fmt_tile(bt)} | "
-                  f"{tiles[bt][2]:.1f} | – | – | {tiles[worst][0] / tiles[bt][0]:.2f}× |")
+                  f"{tiles[bt][2]:.1f} | {speed} | {tiles[worst][0] / tiles[bt][0]:.2f}× | "
+                  f"{ws_cells} |")
+    parts = [f"{n} in {lvl}" for lvl, n in sorted(level_count.items())]
+    md += ["", f"Smallest cache the best tile fits in: {', '.join(parts)} "
+               f"(of {len(order)} shapes)."]
 
     # ---- Baseline regret.
     names = ["no cache tile", "fixed 32^3", "fixed 64^3", "L1-fit (square)", "L2-fit (square)"]
