@@ -50,6 +50,8 @@ target_link_libraries(tile-opt PRIVATE
   ${dialect_libs}
   ${conversion_libs}
   MLIROptLib
+  MLIRLinalgTransforms
+  MLIRSCFTransforms
   MLIRPass
   MLIRIR
   MLIRSupport)

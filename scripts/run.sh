@@ -2,8 +2,12 @@
 # run.sh - build one tiled matmul kernel with MLIR, then check and time it.
 #
 # Usage:  scripts/run.sh M K N Mt Nt Kt
+#         scripts/run.sh M K N auto
 #   M K N     : matmul shape, C[MxN] += A[MxK] * B[KxN], in f32 elements
 #   Mt Nt Kt  : cache-tile sizes for the i, j, k loops (0 0 0 = no cache tile)
+#   auto      : let the compiler choose: tile-opt --select-tile-sizes picks
+#               and applies the cache tile, then the reg kernel is built as
+#               usual. The CSV line reports the tile it chose; kernel = auto.
 # Env vars:
 #   KERNEL=reg  how the inside of each tile is compiled (default reg):
 #               reg  fixed register tile (RM x RN x 1), vectorized, with C kept
@@ -16,28 +20,36 @@
 #   KEEP=1      keep the build directory for inspection
 #   FMA=0       separate multiply and add (default; faster here). FMA=1 fuses them
 #   LLC=none    compile the kernel with clang alone instead of clang + llc
+#   TILE_OPT=   path to tile-opt (default pass/build/bin/tile-opt)
 #
 # Prints one CSV line: M,K,N,Mt,Nt,Kt,status,median_s,iqr_s,gflops,max_rel_err,kernel
 set -euo pipefail
 
 die() { echo "run.sh: $*" >&2; exit 3; }
 
-if [ $# -ne 6 ]; then
+AUTO=0
+if [ $# -eq 4 ] && [ "$4" = auto ]; then
+  AUTO=1
+  M=$1 K=$2 N=$3 MT=auto NT=auto KT=auto
+elif [ $# -eq 6 ]; then
+  M=$1 K=$2 N=$3 MT=$4 NT=$5 KT=$6
+else
   echo "usage: $0 M K N Mt Nt Kt   (Mt Nt Kt = 0 0 0 for no cache tile)" >&2
+  echo "       $0 M K N auto       (the compiler chooses the cache tile)" >&2
   exit 2
 fi
-M=$1 K=$2 N=$3 MT=$4 NT=$5 KT=$6
 CORE=${CORE:-4} REPS=${REPS:-20} WARMUP=${WARMUP:-5}
 KERNEL=${KERNEL:-${ORDER:-reg}}          # ORDER= still works for ikj/ijk
 RM=${RM:-8} RN=${RN:-32}
 case "$KERNEL" in reg|ikj|ijk) ;; *) die "KERNEL must be reg, ikj or ijk";; esac
+[ "$AUTO" = 0 ] || [ "$KERNEL" = reg ] || die "auto works with KERNEL=reg only"
 
 UNTILED=0
-if [ "$MT" = 0 ] && [ "$NT" = 0 ] && [ "$KT" = 0 ]; then UNTILED=1; fi
+if [ "$AUTO" = 0 ] && [ "$MT" = 0 ] && [ "$NT" = 0 ] && [ "$KT" = 0 ]; then UNTILED=1; fi
 
 # ---- 0. Check sizes. Partial (leftover) tiles are not supported yet:
 #         every tile must divide its dimension exactly.
-if [ "$UNTILED" = 0 ]; then
+if [ "$AUTO" = 0 ] && [ "$UNTILED" = 0 ]; then
   [ "$MT" -gt 0 ] && [ "$NT" -gt 0 ] && [ "$KT" -gt 0 ] || die "tile sizes must all be > 0 (or all 0)"
   [ "$MT" -le "$M" ] && [ "$NT" -le "$N" ] && [ "$KT" -le "$K" ] || die "tile larger than the matrix"
   [ $((M % MT)) = 0 ] && [ $((N % NT)) = 0 ] && [ $((K % KT)) = 0 ] \
@@ -46,19 +58,24 @@ fi
 if [ "$KERNEL" = reg ]; then
   [ $((M % RM)) = 0 ] && [ $((N % RN)) = 0 ] \
     || die "M must be a multiple of RM=$RM and N of RN=$RN for the reg kernel"
-  if [ "$UNTILED" = 0 ]; then
+  if [ "$AUTO" = 0 ] && [ "$UNTILED" = 0 ]; then
     [ $((MT % RM)) = 0 ] && [ $((NT % RN)) = 0 ] \
       || die "Mt must be a multiple of RM=$RM and Nt of RN=$RN for the reg kernel"
   fi
 fi
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-B="$ROOT/build/${M}x${K}x${N}_t${MT}x${NT}x${KT}_${KERNEL}"
+if [ "$AUTO" = 1 ]; then
+  B="$ROOT/build/${M}x${K}x${N}_auto"
+else
+  B="$ROOT/build/${M}x${K}x${N}_t${MT}x${NT}x${KT}_${KERNEL}"
+fi
 mkdir -p "$B"
 
 MLIR_OPT=${MLIR_OPT:-mlir-opt-19}
 MLIR_TRANSLATE=${MLIR_TRANSLATE:-mlir-translate-19}
 CLANG=${CLANG:-clang-19}
+TILE_OPT=${TILE_OPT:-$ROOT/pass/build/bin/tile-opt}
 
 # ---- 1. Generate the kernel for this shape.
 cat > "$B/mm.mlir" <<EOF
@@ -69,6 +86,21 @@ func.func @mm(%A: memref<${M}x${K}xf32>, %B: memref<${K}x${N}xf32>,
   return
 }
 EOF
+
+SRC="$B/mm.mlir"
+
+# ---- 1b. auto: the compiler pass chooses and applies the cache tile.
+if [ "$AUTO" = 1 ]; then
+  [ -x "$TILE_OPT" ] || die "$TILE_OPT not built; run scripts/build_pass.sh"
+  "$TILE_OPT" "$B/mm.mlir" --select-tile-sizes='apply=true remarks=true' \
+    --mlir-print-op-on-diagnostic=false -o "$B/cached.mlir" 2> "$B/select.log" \
+    || { cat "$B/select.log" >&2; die "tile-opt failed"; }
+  PICK=$(grep -o 'tile [0-9]*x[0-9]*x[0-9]*' "$B/select.log" | head -1 | cut -d' ' -f2 || true)
+  [ -n "$PICK" ] || { cat "$B/select.log" >&2; die "tile-opt chose no tile for ${M}x${K}x${N}"; }
+  IFS=x read -r MT NT KT <<< "$PICK"
+  SRC="$B/cached.mlir"
+  UNTILED=1          # cache tiling is done; the script below adds only the register tile
+fi
 
 # ---- 2. Write the transform script.
 T='!transform.any_op'
@@ -124,7 +156,7 @@ T='!transform.any_op'
   echo '}'
 } > "$B/tile.mlir"
 
-"$MLIR_OPT" "$B/mm.mlir" \
+"$MLIR_OPT" "$SRC" \
   --transform-preload-library="transform-library-paths=$B/tile.mlir" \
   --transform-interpreter -o "$B/tiled.mlir"
 
@@ -185,6 +217,7 @@ RC=$?
 set -e
 
 # Insert the tile sizes after M,K,N and the kernel name at the end.
+[ "$AUTO" = 1 ] && KERNEL=auto
 echo "$OUT" | awk -F, -v mt="$MT" -v nt="$NT" -v kt="$KT" -v kern="$KERNEL" \
   'BEGIN{OFS=","} {print $1,$2,$3,mt,nt,kt,$4,$5,$6,$7,$8,kern}'
 

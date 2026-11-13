@@ -4,6 +4,8 @@
 #   select_tile_sizes.mlir  the pass records the expected tile on each matmul
 #                           (expected values from scripts/model.py --picks)
 #   skip.mlir               unsupported matmuls are skipped with a warning
+#                           (both with and without apply=true)
+#   apply.mlir              apply=true tiles each matmul with its pick
 #
 # Needs FileCheck: FileCheck-19 (package llvm-19-tools), or the Python port
 # (pip install filecheck). Override with FILECHECK=/path/to/FileCheck.
@@ -33,6 +35,18 @@ if "$TILE_OPT" --select-tile-sizes -verify-diagnostics "$T/skip.mlir" > /dev/nul
   echo "PASS  skip.mlir"
 else
   echo "FAIL  skip.mlir"; fail=1
+fi
+
+if "$TILE_OPT" --select-tile-sizes=apply=true -verify-diagnostics "$T/skip.mlir" > /dev/null; then
+  echo "PASS  skip.mlir (apply=true)"
+else
+  echo "FAIL  skip.mlir (apply=true)"; fail=1
+fi
+
+if "$TILE_OPT" --select-tile-sizes=apply=true "$T/apply.mlir" | "$FILECHECK" "$T/apply.mlir"; then
+  echo "PASS  apply.mlir"
+else
+  echo "FAIL  apply.mlir"; fail=1
 fi
 
 exit $fail

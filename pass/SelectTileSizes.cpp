@@ -6,9 +6,11 @@
 //
 //   linalg.matmul {tile_sizes_selected = array<i64: Mt, Nt, Kt>} ...
 //
-// Ops the model cannot handle are left untouched with a warning. With
-// --select-tile-sizes=remarks=true the pass also reports each pick as a
-// remark. (A later step will apply the tiling instead of only recording it.)
+// With --select-tile-sizes=apply=true the pass instead cache-tiles the op
+// with those sizes (scf.for loops around a smaller linalg.matmul, the same
+// structure transform.structured.tile_using_for produces). Ops the model
+// cannot handle are left untouched with a warning. With remarks=true the pass
+// also reports each pick as a remark.
 //
 //===----------------------------------------------------------------------===//
 
@@ -17,9 +19,16 @@
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
+#include "mlir/Dialect/Affine/IR/AffineOps.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/SCF/Transforms/TileUsingInterface.h"
+#include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinTypes.h"
+#include "mlir/IR/PatternMatch.h"
+#include "mlir/Interfaces/TilingInterface.h"
 #include "mlir/Pass/Pass.h"
 
 using namespace mlir;
@@ -40,7 +49,9 @@ struct SelectTileSizesPass
   }
 
   void getDependentDialects(DialectRegistry &registry) const override {
-    registry.insert<linalg::LinalgDialect, memref::MemRefDialect>();
+    registry.insert<affine::AffineDialect, arith::ArithDialect,
+                    linalg::LinalgDialect, memref::MemRefDialect,
+                    scf::SCFDialect>();
   }
 
   // Machine description. Defaults: AMD Ryzen AI 5 340 (Zen 5 core).
@@ -67,6 +78,10 @@ struct SelectTileSizesPass
   Option<bool> remarks{*this, "remarks",
                        llvm::cl::desc("Report each pick as a remark"),
                        llvm::cl::init(false)};
+  Option<bool> apply{*this, "apply",
+                     llvm::cl::desc("Cache-tile each matmul with its pick "
+                                    "instead of only recording it"),
+                     llvm::cl::init(false)};
 
   void runOnOperation() override {
     tilesel::MachineModel m;
@@ -82,26 +97,32 @@ struct SelectTileSizesPass
     m.l1Slack = l1Slack;
 
     MLIRContext *ctx = &getContext();
-    getOperation().walk([&](linalg::MatmulOp op) {
+    // Collect first: tiling replaces ops, which must not happen mid-walk.
+    SmallVector<linalg::MatmulOp> matmuls;
+    getOperation().walk([&](linalg::MatmulOp op) { matmuls.push_back(op); });
+    IRRewriter rewriter(ctx);
+
+    for (linalg::MatmulOp op : matmuls) {
       // Operands: A (MxK), B (KxN), then C (MxN).
       if (op->getNumOperands() != 3) {
         op.emitWarning("select-tile-sizes: unexpected operand count; skipped");
-        return;
+        continue;
       }
       auto aT = dyn_cast<MemRefType>(op->getOperand(0).getType());
       auto bT = dyn_cast<MemRefType>(op->getOperand(1).getType());
       auto cT = dyn_cast<MemRefType>(op->getOperand(2).getType());
       if (!aT || !bT || !cT) {
         op.emitWarning("select-tile-sizes: operands are not memrefs; skipped");
-        return;
+        continue;
       }
-      for (MemRefType t : {aT, bT, cT}) {
-        if (!t.hasStaticShape() || !t.getElementType().isF32() ||
-            !t.getLayout().isIdentity()) {
-          op.emitWarning("select-tile-sizes: needs static, row-major f32 "
-                         "memrefs; skipped");
-          return;
-        }
+      auto supported = [](MemRefType t) {
+        return t.hasStaticShape() && t.getElementType().isF32() &&
+               t.getLayout().isIdentity();
+      };
+      if (!supported(aT) || !supported(bT) || !supported(cT)) {
+        op.emitWarning("select-tile-sizes: needs static, row-major f32 "
+                       "memrefs; skipped");
+        continue;
       }
       int64_t M = aT.getDimSize(0), K = aT.getDimSize(1), N = bT.getDimSize(1);
 
@@ -109,15 +130,39 @@ struct SelectTileSizesPass
       if (!t) {
         op.emitWarning() << "select-tile-sizes: no valid tile for " << M
                          << "x" << K << "x" << N << "; skipped";
-        return;
+        continue;
       }
-      op->setAttr("tile_sizes_selected",
-                  DenseI64ArrayAttr::get(ctx, {t->mt, t->nt, t->kt}));
       if (remarks)
         op.emitRemark() << "select-tile-sizes: " << M << "x" << K << "x" << N
                         << " -> tile " << t->mt << "x" << t->nt << "x"
                         << t->kt;
-    });
+      if (!apply) {
+        op->setAttr("tile_sizes_selected",
+                    DenseI64ArrayAttr::get(ctx, {t->mt, t->nt, t->kt}));
+        continue;
+      }
+
+      // Tile the (i, j, k) loops by (Mt, Nt, Kt) into scf.for loops.
+      auto tilingOp = dyn_cast<TilingInterface>(op.getOperation());
+      if (!tilingOp) {
+        op.emitError("select-tile-sizes: linalg.matmul has no TilingInterface "
+                     "(tiling interface models not registered?)");
+        return signalPassFailure();
+      }
+      scf::SCFTilingOptions options;
+      options.setTileSizes(
+          getAsIndexOpFoldResult(ctx, ArrayRef<int64_t>{t->mt, t->nt, t->kt}));
+      options.setLoopType(scf::SCFTilingOptions::LoopType::ForOp);
+      rewriter.setInsertionPoint(op);
+      FailureOr<scf::SCFTilingResult> tiled =
+          scf::tileUsingSCF(rewriter, tilingOp, options);
+      if (failed(tiled)) {
+        op.emitError("select-tile-sizes: tiling failed");
+        return signalPassFailure();
+      }
+      // On memrefs the matmul has no results, so this simply erases it.
+      rewriter.replaceOp(op, tiled->replacements);
+    }
   }
 };
 
