@@ -5,7 +5,9 @@
 #   With no arguments, sweeps all shapes. With group names (control, pow2,
 #   conflict, noconflict, nonsquare), sweeps only those groups.
 #
-# Results are appended to results/sweep.csv, one line per run. The sweep is
+# Results are appended to results/sweep.csv, one line per run.
+# With SET=name (e.g. SET=heldout scripts/sweep.sh), uses scripts/shapes_name.txt
+# and results/sweep_name.csv instead. The sweep is
 # resumable: anything already in sweep.csv is skipped, so you can stop it
 # (Ctrl-C) and start it again without losing work. Failures and warnings go
 # to results/sweep_failures.log and the sweep carries on.
@@ -15,9 +17,11 @@
 set -uo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-SHAPES="$ROOT/scripts/shapes.txt"
-CSV="$ROOT/results/sweep.csv"
-LOG="$ROOT/results/sweep_failures.log"
+SFX=${SET:+_$SET}
+SHAPES="$ROOT/scripts/shapes${SFX}.txt"
+CSV="$ROOT/results/sweep${SFX}.csv"
+LOG="$ROOT/results/sweep${SFX}_failures.log"
+[ -f "$SHAPES" ] || { echo "error: no $SHAPES" >&2; exit 1; }
 KERNEL=${KERNEL:-reg}
 HEADER="M,K,N,Mt,Nt,Kt,status,median_s,iqr_s,gflops,max_rel_err,kernel"
 mkdir -p "$ROOT/results"

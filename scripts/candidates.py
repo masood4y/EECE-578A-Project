@@ -6,6 +6,10 @@ Usage:
   scripts/candidates.py --summary      count candidates and estimate sweep
                                        time for every shape in shapes.txt
 
+Shape sets: with the environment variable SET=name (e.g. SET=heldout), the
+scripts use scripts/shapes_name.txt and results/sweep_name.csv instead of
+shapes.txt and sweep.csv, and add _name to the files they write.
+
 Rules for a candidate (Mt, Nt, Kt):
   - Mt in {8..256}, Nt in {32..512}, Kt in {8..512}, powers of two
   - Mt a multiple of the register tile's 8 rows, Nt of its 32 columns
@@ -38,6 +42,28 @@ def candidates(M, K, N):
                     continue
                 out.append((mt, nt, kt))
     return out
+
+
+def dataset(name=None):
+    """(shapes file, sweep csv, output suffix) for a shape set. name defaults
+    to the SET environment variable; empty means the original 12 shapes."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    root = os.path.dirname(here)
+    name = os.environ.get("SET", "") if name is None else name
+    suffix = f"_{name}" if name else ""
+    return (os.path.join(here, f"shapes{suffix}.txt"),
+            os.path.join(root, "results", f"sweep{suffix}.csv"),
+            suffix)
+
+
+def use_set_flag(argv):
+    """Handle --set NAME on the command line (same as SET=NAME); returns argv
+    without it."""
+    if "--set" in argv:
+        i = argv.index("--set")
+        os.environ["SET"] = argv[i + 1]
+        argv = argv[:i] + argv[i + 2:]
+    return argv
 
 
 def read_shapes(path):
@@ -73,9 +99,9 @@ def summary(path):
 
 
 def main(argv):
+    argv = use_set_flag(argv)
     if len(argv) == 2 and argv[1] == "--summary":
-        here = os.path.dirname(os.path.abspath(__file__))
-        summary(os.path.join(here, "shapes.txt"))
+        summary(dataset()[0])
     elif len(argv) == 4:
         M, K, N = (int(x) for x in argv[1:])
         for mt, nt, kt in candidates(M, K, N):

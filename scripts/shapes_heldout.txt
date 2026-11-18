@@ -1,0 +1,13 @@
+# Held-out shapes: never used to design or tune the model.
+# Chosen before sweeping them, after the model was frozen (git tag model-frozen).
+# Format: M K N group   (C[MxN] += A[MxK] * B[KxN], f32 elements)
+#
+# Same groups as shapes.txt; one or more new shapes of each kind.
+
+2432 2432 2432 noconflict   # 19 x 128
+2816 2816 2816 noconflict   # 11 x 256
+3328 3328 3328 noconflict   # 13 x 256; B (44 MiB) does not fit in L3
+
+1536 1536 1536 partial      # rows 6 KiB apart: 1.5 x 4 KiB, a case not seen before
+
+5120 1024 5120 conflict     # rows 20 KiB = 5 x 4 KiB apart

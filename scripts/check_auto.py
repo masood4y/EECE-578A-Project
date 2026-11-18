@@ -12,6 +12,8 @@ For every shape in scripts/shapes.txt, run `scripts/run.sh M K N auto`
 
 Usage: scripts/check_auto.py [shape-group ...]
 Writes results/auto.csv (raw run.sh lines) and results/auto_check.md.
+With SET=heldout (or --set heldout): uses shapes_heldout.txt and
+sweep_heldout.csv, and writes auto_heldout.csv and auto_check_heldout.md.
 Run scripts/setup_bench.sh first.
 """
 import csv
@@ -41,12 +43,14 @@ def load_sweep(path):
 
 
 def main(argv):
+    argv = cand.use_set_flag(argv)
+    shapes_path, sweep_path, suffix = cand.dataset()
     groups = set(argv[1:])
-    sweep = load_sweep(os.path.join(ROOT, "results", "sweep.csv"))
-    shapes = [s for s in cand.read_shapes(os.path.join(HERE, "shapes.txt"))
+    sweep = load_sweep(sweep_path)
+    shapes = [s for s in cand.read_shapes(shapes_path)
               if not groups or s[3] in groups]
 
-    out_csv = os.path.join(ROOT, "results", "auto.csv")
+    out_csv = os.path.join(ROOT, "results", f"auto{suffix}.csv")
     header = "M,K,N,Mt,Nt,Kt,status,median_s,iqr_s,gflops,max_rel_err,kernel"
     lines, md = [header], [
         "# End-to-end check: `run.sh M K N auto`", "",
@@ -102,7 +106,7 @@ def main(argv):
            f"**{problems} problem(s).**" if problems else "**All shapes OK.**"]
     with open(out_csv, "w") as fh:
         fh.write("\n".join(lines) + "\n")
-    out_md = os.path.join(ROOT, "results", "auto_check.md")
+    out_md = os.path.join(ROOT, "results", f"auto_check{suffix}.md")
     with open(out_md, "w") as fh:
         fh.write("\n".join(md) + "\n")
     print("\n".join(md))

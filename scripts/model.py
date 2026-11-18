@@ -31,7 +31,9 @@ Variants (each adds one rule to the previous):
                            physical pages)
 Baselines for comparison: L1-fit and L2-fit (largest square tile that fits).
 
-Writes results/model_eval.md and prints it.
+Writes results/model_eval.md and prints it. With SET=heldout (or --set
+heldout): reads shapes_heldout.txt / sweep_heldout.csv and writes
+model_eval_heldout.md.
 """
 import csv
 import math
@@ -185,6 +187,8 @@ def fmt(t):
 
 def main(argv):
     global L1_SLACK
+    argv = cand.use_set_flag(argv)
+    shapes_path, sweep_path, suffix = cand.dataset()
     alpha = 0.75
     if "--alpha" in argv:
         alpha = float(argv[argv.index("--alpha") + 1])
@@ -193,13 +197,13 @@ def main(argv):
     if "--picks" in argv:
         i = argv.index("--picks")
         path = argv[i + 1] if i + 1 < len(argv) and not argv[i + 1].startswith("--") \
-            else os.path.join(HERE, "shapes.txt")
+            else shapes_path
         for M, K, N, _ in cand.read_shapes(path):
             t = pick((M, K, N), alpha, True, False, large_kt=True) or (0, 0, 0)
             print(M, K, N, *t)
         return 0
-    runs = load(os.path.join(ROOT, "results", "sweep.csv"))
-    meta = {(m, k, n): g for m, k, n, g in cand.read_shapes(os.path.join(HERE, "shapes.txt"))}
+    runs = load(sweep_path)
+    meta = {(m, k, n): g for m, k, n, g in cand.read_shapes(shapes_path)}
     order = [s for s in meta if s in runs] + sorted(s for s in runs if s not in meta)
 
     variants = [
@@ -269,7 +273,7 @@ def main(argv):
         r2 = f"{spearman(xs2, ys2):.2f}" if len(xs2) > 2 else "–"
         md.append(f"| {'%d×%d×%d' % s} | {meta.get(s, '')} | {spearman(xs, ys):.2f} | {r2} | {len(xs2)} of {len(xs)} |")
 
-    out = os.path.join(ROOT, "results", "model_eval.md")
+    out = os.path.join(ROOT, "results", f"model_eval{suffix}.md")
     with open(out, "w") as f:
         f.write("\n".join(md) + "\n")
     print("\n".join(md))
@@ -278,4 +282,7 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    try:
+        sys.exit(main(sys.argv))
+    except BrokenPipeError:          # e.g. piped into head
+        os._exit(0)

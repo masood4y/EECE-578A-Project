@@ -13,6 +13,9 @@ Writes:
                                (needs matplotlib; otherwise a text heatmap
                                goes into analysis.md)
 
+With SET=heldout (or --set heldout): reads shapes_heldout.txt and
+sweep_heldout.csv, writes analysis_heldout.md and baselines_heldout.csv.
+
 Regret of a strategy on a shape = its runtime / the fastest runtime - 1
 (0 = it found the best tile; 0.5 = 50% slower). Averages across shapes are
 geometric means of runtime / best, minus 1.
@@ -141,16 +144,17 @@ def heatmap(runs, shape, out_png):
 
 
 def main(argv):
-    csv_path = os.path.join(ROOT, "results", "sweep.csv")
+    argv = cand.use_set_flag(argv)
+    shapes_path, csv_path, suffix = cand.dataset()
     if not os.path.exists(csv_path):
         print(f"no {csv_path}")
         return 1
     runs, fails = load(csv_path)
-    shapes_meta = {(m, k, n): g for m, k, n, g in cand.read_shapes(os.path.join(HERE, "shapes.txt"))}
+    shapes_meta = {(m, k, n): g for m, k, n, g in cand.read_shapes(shapes_path)}
     order = [s for s in shapes_meta if s in runs] + sorted(s for s in runs if s not in shapes_meta)
 
     md = ["# Sweep analysis", "",
-          f"Source: `results/sweep.csv` ({sum(len(v) for v in runs.values())} passing runs, "
+          f"Source: `{os.path.relpath(csv_path, ROOT)}` ({sum(len(v) for v in runs.values())} passing runs, "
           f"{len(fails)} failing).", ""]
 
     # ---- Coverage.
@@ -229,7 +233,7 @@ def main(argv):
            "rules) are shown as –. L1-fit and L2-fit are the largest square "
            "candidate tiles whose working set fits in 48 KiB and 1 MiB."]
 
-    with open(os.path.join(ROOT, "results", "baselines.csv"), "w", newline="") as f:
+    with open(os.path.join(ROOT, "results", f"baselines{suffix}.csv"), "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=["M", "K", "N", "group", "strategy", "tile", "gflops", "regret"])
         w.writeheader()
         w.writerows(rows)
@@ -243,11 +247,11 @@ def main(argv):
     if hm in runs:
         md += heatmap(runs, hm, os.path.join(ROOT, "results", "heatmap_%dx%dx%d.png" % hm))
 
-    out = os.path.join(ROOT, "results", "analysis.md")
+    out = os.path.join(ROOT, "results", f"analysis{suffix}.md")
     with open(out, "w") as f:
         f.write("\n".join(md) + "\n")
     print("\n".join(md))
-    print(f"\nWrote {os.path.relpath(out, ROOT)} and results/baselines.csv")
+    print(f"\nWrote {os.path.relpath(out, ROOT)} and results/baselines{suffix}.csv")
     return 0
 
 
