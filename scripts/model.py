@@ -29,7 +29,9 @@ Variants (each adds one rule to the previous):
   v3  + L2 conflicts     : v2 plus: cache-tile blocks must not overload any
                            L2 set (approximate: L2 set bits depend on
                            physical pages)
-Baselines for comparison: L1-fit and L2-fit (largest square tile that fits).
+Baselines for comparison: L1-fit and L2-fit (largest square tile that fits),
+and Coleman-McKinley's TSS adapted to this setting (coleman_mckinley.py),
+targeting L1 (CM-L1) or L2 (CM-L2).
 
 Writes results/model_eval.md and prints it. With SET=heldout (or --set
 heldout): reads shapes_heldout.txt / sweep_heldout.csv and writes
@@ -44,6 +46,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import candidates as cand  # noqa: E402
+import coleman_mckinley as cm  # noqa: E402
 
 # ---- Machine model (AMD Ryzen AI 5 340, one Zen 5 core).
 LINE = 64                                  # bytes per cache line
@@ -209,6 +212,8 @@ def main(argv):
     variants = [
         ("L1-fit", lambda s: largest_square(s, L1["size"])),
         ("L2-fit", lambda s: largest_square(s, L2["size"])),
+        ("CM-L1", lambda s: cm.pick(s, cm.L1_ELEMS)[0]),
+        ("CM-L2", lambda s: cm.pick(s, cm.L2_ELEMS)[0]),
         ("v1 cap+traffic", lambda s: pick(s, alpha, False, False)),
         ("v2 +L1 conflicts", lambda s: pick(s, alpha, True, False)),
         ("v2b +large Kt", lambda s: pick(s, alpha, True, False, large_kt=True)),

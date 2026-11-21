@@ -321,13 +321,106 @@ meaningful.
 | — | Added an L2-fit baseline | The strongest simple rule (8% regret); the honest bar for the model |
 | Conflict check in week 4 | Done in week 3 | Ahead of schedule |
 
+## Week 4 results
+
+### 10. Held-out test: the model generalizes (1% regret on unseen shapes)
+
+The model was frozen (`git tag model-frozen`) before five new shapes were
+chosen and swept (`scripts/shapes_heldout.txt`, `results/sweep_heldout.csv`,
+772 candidates, all passing). The model was then scored unchanged
+(`SET=heldout scripts/model.py` → `results/model_eval_heldout.md`).
+
+| Shape | Group | Best measured | L2-fit | CM-L1 | CM-L2 | v2 | **v2b** |
+|---|---|---|---|---|---|---|---|
+| 2432×2432×2432 | noconflict | 128×128×128 | 0% | 15% | 0% | 11% | **2%** |
+| 2816×2816×2816 | noconflict | 256×256×256 | 0% | 10% | 0% | 7% | **2%** |
+| 3328×3328×3328 | noconflict | 256×256×256 | 0% | 11% | 0% | 8% | **2%** |
+| 1536×1536×1536 | partial (rows 6 KiB) | 256×512×32 | 3% | 3% | 1% | 1% | **1%** |
+| 5120×1024×5120 | conflict (rows 20 KiB) | 256×512×8 | 34% | 0% | 24% | 0% | **0%** |
+| **geometric mean** | | | 7% | 8% | 5% | 5% | **1%** |
+
+- **The largest-Kt tie-break holds up on unseen data.** It was the one rule
+  chosen after seeing results, so it was the riskiest; on all three new
+  no-conflict shapes it cuts regret from 7–11% (v2) to 2% (v2b).
+- **The conflict check generalizes:** on the new 20 KiB-stride shape the
+  model again picks Kt = 8 and matches the best tile (L2-fit: 34%).
+- **The new in-between case works:** 1536³ (rows 6 KiB apart) gets 1%.
+- **Caveat:** on no-conflict shapes, L2-fit and CM-L2 score 0% and the model
+  2%. That is within the ±3% noise, so it is a tie: the model's advantage
+  comes from conflict shapes. The L1 check is slightly too strict there
+  (best Kt 128–256, allowed ≤ 32–64), costing about 2%.
+- Traffic still ranks tiles well (Spearman ρ 0.81–0.91), except on 1536³
+  (0.63).
+
+**End to end** (`SET=heldout scripts/check_auto.py`,
+`results/auto_check_heldout.md`): on all five shapes the pass picked the
+prototype's tile, every kernel passed the correctness check, speed matched
+the sweep (ratio 0.99–1.00), and regret was 1–3%.
+
+### 11. Coleman–McKinley baseline: strong, but each version fails one kind of shape
+
+`scripts/coleman_mckinley.py` implements their Tile Size Selection (TSS)
+algorithm (PLDI 1995, Figures 4–5). Adaptations to this setting:
+
+1. **Which tile:** TSS sizes one 2-D tile of the array reused across the
+   tile loop. Here that is B's Kt × Nt block (reused across the cache
+   tile's Mt rows): TSS's column size (contiguous run) → Nt, its rows → Kt,
+   leading dimension → N, row bound → K.
+2. **Mt:** the paper does not tile the reuse loop; Mt = the largest swept
+   value dividing M (the closest to untiled that was measured).
+3. **Associativity:** ignored, as in the paper (cache size = the full
+   size). Evaluated targeting L1 (**CM-L1**) and L2 (**CM-L2**).
+4. **Grid:** TSS's tile is rounded down to the nearest swept tile (a
+   sub-tile of an interference-free tile stays interference-free), and up
+   to Kt = 8 where TSS wants fewer rows (6 or 3 on power-of-two shapes).
+5. **Row count:** exact simulation of the paper's quantity (most rows
+   without self-interference). The analytic Figure 4 formula, reconstructed
+   from a partly illegible figure, matches the paper's worked example
+   (24 × 41) and 70% of the inputs TSS uses, but over-counts on the rest
+   (`--selftest`).
+6. **Pseudocode vs text:** read literally, Figure 5 never replaces an
+   initial tile that does not fit; the text says a later fitting tile is
+   used. The implementation follows the text.
+
+Results (original 12 shapes, `results/model_eval.md`): CM-L1 3% geometric
+mean, worst 14%; CM-L2 7%, worst 32%.
+
+- **CM-L1 is the strongest baseline.** TSS is conflict-aware, so at L1 it
+  also picks Kt = 8 on every conflict shape (0% regret there, like the
+  model).
+- **CM-L1 keeps Kt small even without conflicts** (Kt = 8–16), losing
+  9–15% on 2176³, 2304³ and the held-out no-conflict shapes. It behaves
+  almost exactly like v2 (the model without the tie-break).
+- **CM-L2 is the mirror image:** right on no-conflict shapes, but large Kt
+  on conflict shapes (24–32% regret).
+
+### 12. Summary over all 17 shapes
+
+| Strategy | Original 12 | Held-out 5 | **All 17** | Worst shape |
+|---|---|---|---|---|
+| L1-fit (square) | 18% | 25% | 20% | 50% |
+| L2-fit (square) | 8% | 7% | 8% | 38% |
+| Coleman–McKinley, L2 | 7% | 5% | 6% | 32% |
+| Coleman–McKinley, L1 | 3% | 8% | 5% | 15% |
+| Model: capacity + traffic (v1) | 6% | 8% | 7% | 14% |
+| Model: + L1 conflict check (v2) | 3% | 5% | 4% | 11% |
+| **Model: + largest-Kt tie-break (v2b, in the pass)** | **2%** | **1%** | **1.5%** | **7%** |
+
+How to state it: conflict awareness (shared by TSS and the model) is what
+beats the square rules; the model's largest-Kt tie-break is what beats TSS,
+by avoiding small-Kt losses where there are no conflicts. The average gap to
+CM-L1 (1.5% vs 5% over 17 shapes) is modest; the worst-case gap (7% vs 15%)
+and the per-shape gaps on no-conflict shapes (1–3% vs 9–15%) are well beyond
+the ±3% noise.
+
 ## Remaining work
 
-| Week | Work | Goal tier |
+| Week | Work | Status |
 |---|---|---|
-| 4 | Coleman–McKinley baseline (reimplement, evaluate on the sweep) | 100% |
-| 4 | Held-out shapes (e.g. 2432³, 2816³, 1536³, 5120×1024×5120): sweep, then evaluate the model unchanged; validates the v2b tie-break | 100% (rigour) |
-| 5 | Four plots: regret by shape, model accuracy (traffic vs runtime), search-landscape heatmaps, ablation | 100% |
-| 5 | Remaining metrics: pass compile time, kernel code size | 100% |
-| 6 | Stretch: second machine, two-level (L1 + L2) cache tiles, or partial tiles / PolyBench | 125% |
-| 7 | Final report and reproducible artifact | — |
+| 4 | Coleman–McKinley baseline | Done (finding 11) |
+| 4 | Held-out shapes | Done (finding 10) |
+| 5 | Four plots: regret by shape, model accuracy (traffic vs runtime), search-landscape heatmaps, ablation | To do |
+| 5 | Remaining metrics: pass compile time, kernel code size | To do |
+| 5 | Hardware counters to confirm the conflict explanation | To do |
+| 6 | Stretch: second machine, two-level (L1 + L2) cache tiles, or partial tiles / PolyBench | Optional |
+| 7 | Final report and reproducible artifact | To do |
