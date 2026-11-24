@@ -108,8 +108,9 @@ Sources: `results/reg_1024.csv`, `results/reg_1088.csv`, `results/reg_large.csv`
 
 At 1024, small Kt helped somewhat (best: 128×256×8 at 70.6, vs 65.8 for the
 best Kt ≥ 32), consistent with the register kernel's B strip
-(Kt rows × 32 columns) thrashing 12-way L1 sets once Kt > 12. Not yet
-confirmed with counters.
+(Kt rows × 32 columns) thrashing 12-way L1 sets once Kt > 12. Counters
+(finding 15) confirm about 2× the L1 misses on power-of-two shapes, but do
+not show misses rising with Kt.
 
 ### 4. When the data fits in cache, cache tile size barely matters
 
@@ -164,9 +165,9 @@ Goto/BLIS design. Larger tiles (256) could not be tested at 2176 because
 
 1. **Partial tiles** (masked vectorization): deferred; shapes chosen to tile
    evenly. Needed for PolyBench.
-2. **Confirm with counters** (L1/L2 misses for the 1024 Kt effect and for
-   2176 tiled vs untiled): not done; would strengthen the conflict
-   explanation in the report.
+2. **Confirm with counters:** done in week 5 (finding 15). Partly
+   confirmed: power-of-two shapes have 2× the L1 misses, but miss counts
+   do not rise with Kt.
 3. **Larger shapes:** done (3072³, 4096³ and non-square 4096-wide shapes in
    the sweep).
 4. **Shape list, candidate generator, sweep driver:** done (week 2).
@@ -193,7 +194,8 @@ the shape, working set ≤ 1 MiB), all passing. Full tables:
   Mt 8 → 128 doubles GFLOP/s; Nt barely changes it).
 - Unexplained anomaly: 2176³ with tile 16×64×128 runs at 47 GFLOP/s
   (reproduced) vs 85–87 for 16×32×128 and 16×128×128. Not near any
-  strategy's pick; cause not investigated.
+  strategy's pick; cause not investigated. Week 5 found the same pattern on
+  2304³ (16×64×32 at 53 vs 81–85 for its neighbours; finding 16).
 
 ### 7. Model prototype beats every baseline: 2% geometric-mean regret
 
@@ -413,14 +415,165 @@ CM-L1 (1.5% vs 5% over 17 shapes) is modest; the worst-case gap (7% vs 15%)
 and the per-shape gaps on no-conflict shapes (1–3% vs 9–15%) are well beyond
 the ±3% noise.
 
+## Week 5 results
+
+### 13. Figures for the report
+
+`scripts/plots.py` reads `results/sweep.csv` and `results/sweep_heldout.csv`
+and writes `results/figures/fig{1..5}_*.pdf` (and `.png`):
+
+1. **Regret by shape** (`fig1_regret_by_shape`): model, CM-L1, CM-L2 and
+   L2-fit on all 17 shapes; held-out shapes below a divider; the ±3% noise
+   band shaded. Shows each baseline failing one kind of shape: CM-L1 the
+   no-conflict shapes (10–15%), CM-L2 and L2-fit the conflict group
+   (24–38%). The model stays within 3% on everything except the
+   flat controls (512³ 7%, 1088³ 5%).
+2. **Model accuracy** (`fig2_model_accuracy`): predicted traffic Q vs
+   measured runtime for every tile of 2048³, 2304³ and 4096×1024×4096;
+   tiles the capacity or conflict check rejects marked. Spearman ρ =
+   0.86, 0.90, 0.75. Points stack in vertical columns because Kt cancels
+   out of Q: each column is one Mt × Nt at several Kt.
+3. **Search landscape** (`fig3_landscape`): GFLOP/s over Mt × Nt at the
+   model's Kt, for 2048³ and 2304³. On 2048³ the pick is the fastest tile.
+   On 2304³ the pick (256×256×32) has the fastest tile's Mt × Nt; only Kt
+   differs (best 256×256×64, 1.2% faster).
+4. **Ablation** (`fig4_ablation`): geometric-mean and worst regret, 17
+   shapes. Each model rule helps: 6.5% → 3.5% → 1.5% (worst 14% → 11% →
+   7%); baselines 4.6–19.8%.
+5. **Kt sensitivity** (`fig5_kt_sensitivity`, extra): best speed at each
+   Kt ÷ best overall. Three distinct behaviours: the conflict group loses
+   about 25% above Kt = 8; pow2 and nonsquare lose only 2–8%; no-conflict
+   shapes lose 9–13% at Kt = 8 and peak at Kt ≥ 32.
+
+### 14. Cost: microseconds to choose instead of hours to search
+
+`scripts/metrics.sh` → `results/metrics.md`, `results/metrics_raw.csv`.
+
+- **Selection time:** 14–137 µs per matmul (1.7 ms for all 17 shapes),
+  from `--mlir-timing`, one thread, 200 copies per module. It grows with
+  the number of candidate tiles (33 candidates: 14 µs; 203: about 132 µs),
+  roughly 0.4–0.7 µs per candidate; the exact cost also depends on the
+  shape, through the conflict check. A whole `tile-opt` call on one matmul
+  takes about 11 ms (start-up and parsing), so selection is about 1% of it.
+- **Exhaustive search:** at least 4.0 h for the 17 shapes (25 s to 74 min
+  per shape). Estimated from the sweep CSVs as candidates × 0.26 s build
+  overhead (measured) + the timed runs; it excludes the harness's
+  correctness check, so it is a lower bound.
+- **Trade-off:** 5×10⁵ to 3×10⁷ times cheaper than the sweep, for 1.5%
+  geometric-mean regret (7% worst).
+- **Code size:** cache tiling adds 112–160 bytes of kernel code (`.text`
+  of `mm.o`: 823–839 → 935–983 bytes, +14–19%); the kernel stays under
+  1 KB.
+
+### 15. Hardware counters: conflicts confirmed in part
+
+`scripts/counters.sh` → `results/counters.csv`. perf, user space only,
+whole harness run (setup and check included, so per-FLOP numbers are
+approximate; compare rows of the same shape). L2 events are AMD's
+`l2_cache_req_stat.dc_access_in_l2` and `.ls_rd_blk_c` (demand reads
+that miss L2).
+
+| Experiment | Shape | Tile | GFLOP/s | IPC | L1 miss/kFLOP | L2 miss/kFLOP |
+|---|---|---|---|---|---|---|
+| A | 2048³ | 128×128×8 | 59.7 | 1.39 | 24.2 | 0.37 |
+| A | 2048³ | 128×128×16 | 60.9 | 1.39 | 18.9 | 0.59 |
+| A | 2048³ | 128×128×64 | 61.8 | 1.37 | 15.7 | 0.39 |
+| A | 2176³ | 128×128×8 | 107.7 | 1.89 | 12.9 | 0.55 |
+| A | 2176³ | 128×128×16 | 112.5 | 1.86 | 9.2 | 0.49 |
+| A | 2176³ | 128×128×64 | 119.8 | 1.88 | 8.3 | 0.47 |
+| B | 2048³ | 256×32×8 | 29.0 | 0.81 | 56.6 | 0.59 |
+| B | 2048³ | 128×32×8 | 29.0 | 0.80 | 56.6 | 0.56 |
+| B | 2048³ | 8×32×8 | 49.7 | 1.19 | 15.6 | 0.47 |
+| B | 2048³ | 256×512×8 | 69.9 | 1.56 | 18.3 | 0.58 |
+| B | 2176³ | 128×32×8 | 99.0 | 1.80 | 13.7 | 0.65 |
+| C | 3072³ | 256×512×8 | 70.2 | 1.33 | 21.7 | 0.51 |
+| C | 3072³ | 256×512×16 | 62.3 | 1.20 | 20.7 | 0.41 |
+| C | 3072³ | 256×512×64 | 55.5 | 1.11 | 20.4 | 0.37 |
+
+- **Power-of-two rows double L1 misses (confirmed).** With the same tile,
+  2048³ has about 2× the L1 misses of 2176³ at every Kt, and lower IPC
+  (1.39 vs 1.88). This is the cause of finding 3's 2× gap.
+- **Working sets fit in L2 (confirmed).** On every tile, L2 accesses ≈ L1
+  misses and demand L2 misses stay at 0.4–0.65 per kFLOP: nearly every L1
+  miss hits in L2, as the 0.75 × L2 capacity rule intends. (Hardware
+  prefetches are not counted.)
+- **Narrow tiles (Nt = 32) on 2048³ are an L1 conflict the model does not
+  check.** 128×32×8 runs at 29 GFLOP/s on 2048³ with 3.6× the L1 misses,
+  but at 99 GFLOP/s with normal misses on 2176³: the slowdown needs
+  power-of-two rows. The model's L1 check looks only at the A and B strips
+  separately, so this conflict (likely between arrays, e.g. the B strip
+  and the C block) is not modelled. Harmless here: Q ranks these tiles
+  poorly and the model never picks them. Experiment B also reproduced the
+  sweep's 29 GFLOP/s for these tiles.
+- **The Kt effect on the conflict group is real, but its mechanism is not
+  confirmed.** On 3072³, Kt = 8 → 64 costs 21% (70 → 55 GFLOP/s, matching
+  fig 5) and IPC falls (1.33 → 1.11), but L1 and L2 miss counts stay flat.
+  The predicted rise in L1 misses above Kt = 12 is not seen. A plausible
+  explanation (hypothesis): a larger Kt removes C-block reloads
+  (streaming, hidden by prefetch; on 2176³ L1 misses fall 12.9 → 8.3 with
+  Kt) while adding B-strip conflict misses inside the inner loop, which
+  stall it. Same count, higher cost. Separating miss types would need
+  per-instruction sampling (AMD IBS).
+- On 2048³ with a 128×128 tile, Kt barely matters (60–62 GFLOP/s),
+  consistent with fig 5 (pow2 shapes lose only 2–8% with Kt).
+
+**How to state it:** the Kt ≤ ways rule is validated by measurement
+(finding 12: 6.5% → 3.5% regret; experiment C: −21% at Kt = 64), and the
+counters confirm that power-of-two rows double L1 misses. They do not
+confirm the specific mechanism by which larger Kt hurts on conflict shapes.
+
+### 16. Rechecked sweep cells: noise is one-sided
+
+`scripts/recheck.sh` → `results/recheck.csv`: seven tiles on 2304³
+(Kt = 32), three rounds each, interleaved.
+
+| Tile | Sweep | Reruns (min–max) | Verdict |
+|---|---|---|---|
+| 16×64×32 | 52.9 | 50.1–52.8 | real dip |
+| 16×32×32 | 80.8 | 75.8–81.1 | holds |
+| 16×128×32 | 84.7 | 83.7–85.2 | holds |
+| 32×64×32 | 75.5 | 82.0–85.3 | sweep 11% low |
+| 64×64×32 | 91.9 | 98.1–99.0 | sweep 7% low |
+| 16×256×32 | 73.8 | 72.3–74.6 | real dip |
+| 256×256×32 (model's pick) | 122.8 | 121.7–124.2 | holds |
+
+- **Two of three dips are real:** some small-Mt tiles on 2304³ run 30–40%
+  below their neighbours, without power-of-two rows. The same pattern
+  (Mt = 16, Nt = 64) appeared on 2176³ in week 2 (finding 6). Cause not
+  identified; the model never picks these tiles.
+- **Two sweep cells were 7–11% low**, beyond the ±3% spread of repeated
+  runs (1–7% here): occasional interference during the sweep. Both errors
+  made a tile look **slower**, never faster. Interference only slows runs,
+  so it cannot create a false best tile.
+- **The model's pick reproduced within 1%**, so 2304³'s regret stands.
+
+**How to state it:** "We reran seven tiles on 2304³ three times each. Five
+sweep values fall within the rerun range; two were 7–11% low, from
+interference during the sweep. Noise in single measurements is one-sided,
+so it cannot create a false best tile, and the model's pick reproduced
+within 1%."
+
+### Limitations to state in the report
+
+- **Unmodelled conflicts:** narrow (Nt = 32) tiles on power-of-two shapes
+  and some small-Mt tiles on 2304³ and 2176³ are 30–60% slower than the
+  model's L1 check can explain. None is picked, because Q ranks them
+  poorly.
+- **The Kt mechanism is not confirmed by counters** (finding 15).
+- **The L1 check is slightly too strict on no-conflict shapes** (about 2%
+  regret, within noise; finding 10).
+- **Single-run sweep cells** can be up to about 11% slow (finding 16).
+- **No partial tiles**, so no PolyBench; one machine only.
+
 ## Remaining work
 
 | Week | Work | Status |
 |---|---|---|
 | 4 | Coleman–McKinley baseline | Done (finding 11) |
 | 4 | Held-out shapes | Done (finding 10) |
-| 5 | Four plots: regret by shape, model accuracy (traffic vs runtime), search-landscape heatmaps, ablation | To do |
-| 5 | Remaining metrics: pass compile time, kernel code size | To do |
-| 5 | Hardware counters to confirm the conflict explanation | To do |
+| 5 | Four plots (plus Kt sensitivity) | Done (finding 13) |
+| 5 | Remaining metrics: pass compile time, kernel code size | Done (finding 14) |
+| 5 | Hardware counters to confirm the conflict explanation | Done; partly confirmed (finding 15) |
+| 5 | Recheck odd sweep cells | Done (finding 16) |
 | 6 | Stretch: second machine, two-level (L1 + L2) cache tiles, or partial tiles / PolyBench | Optional |
 | 7 | Final report and reproducible artifact | To do |
