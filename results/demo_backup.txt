@@ -1,0 +1,106 @@
+
+[1m== 1. The input: plain linalg.matmul, no tiling ==[0m
+[36m$ cat in.mlir[0m
+func.func @conflict_shape(%A: memref<5120x1024xf32>, %B: memref<1024x5120xf32>, %C: memref<5120x5120xf32>) {
+  linalg.matmul ins(%A, %B : memref<5120x1024xf32>, memref<1024x5120xf32>)
+                outs(%C : memref<5120x5120xf32>)
+  return
+}
+func.func @no_conflict(%A: memref<2432x2432xf32>, %B: memref<2432x2432xf32>, %C: memref<2432x2432xf32>) {
+  linalg.matmul ins(%A, %B : memref<2432x2432xf32>, memref<2432x2432xf32>)
+                outs(%C : memref<2432x2432xf32>)
+  return
+}
+func.func @double_precision(%A: memref<256x256xf64>, %B: memref<256x256xf64>, %C: memref<256x256xf64>) {
+  linalg.matmul ins(%A, %B : memref<256x256xf64>, memref<256x256xf64>)
+                outs(%C : memref<256x256xf64>)
+  return
+}
+[2mTwo held-out shapes (chosen after the model was frozen) and one f64 matmul.[0m
+[2m5120x1024x5120: rows 20 KiB apart (a multiple of 4 KiB: L1 set conflicts).[0m
+[2m2432^3: rows 9.5 KiB apart (no conflicts).[0m
+
+[1m== 2. The pass chooses a cache tile for each matmul ==[0m
+[36m$ tile-opt in.mlir --select-tile-sizes=remarks=true[0m
+  in.mlir:2:3: remark: select-tile-sizes: 5120x1024x5120 -> tile 256x512x8
+    linalg.matmul ins(%A, %B : memref<5120x1024xf32>, memref<1024x5120xf32>)
+    ^
+  in.mlir:7:3: remark: select-tile-sizes: 2432x2432x2432 -> tile 128x128x64
+    linalg.matmul ins(%A, %B : memref<2432x2432xf32>, memref<2432x2432xf32>)
+    ^
+  in.mlir:12:3: warning: select-tile-sizes: needs static, row-major f32 memrefs; skipped
+    linalg.matmul ins(%A, %B : memref<256x256xf64>, memref<256x256xf64>)
+    ^
+[2mTile = Mt x Nt x Kt (rows of C, columns of C, k-depth per cache tile).[0m
+[2mConflict shape: Kt = 8. The B strip's Kt rows all land in the same L1 sets, which hold[0m
+[2m  12 lines (12 ways), so the model's L1 check rejects Kt > 12 (measured: Kt = 64 is ~20% slower).[0m
+[2mNo-conflict shape: largest Kt that passes the checks (fewer reloads of the C block).[0m
+[2mf64: refused with a warning and left unchanged (the model assumes 4-byte f32).[0m
+
+[1m== 3. Before and after (apply=true): the pass tiles the matmul itself ==[0m
+[2mBefore:[0m
+  func.func @conflict_shape(%A: memref<5120x1024xf32>, %B: memref<1024x5120xf32>, %C: memref<5120x5120xf32>) {
+  linalg.matmul ins(%A, %B : memref<5120x1024xf32>, memref<1024x5120xf32>)
+                outs(%C : memref<5120x5120xf32>)
+  func.func @no_conflict(%A: memref<2432x2432xf32>, %B: memref<2432x2432xf32>, %C: memref<2432x2432xf32>) {
+  linalg.matmul ins(%A, %B : memref<2432x2432xf32>, memref<2432x2432xf32>)
+                outs(%C : memref<2432x2432xf32>)
+  func.func @double_precision(%A: memref<256x256xf64>, %B: memref<256x256xf64>, %C: memref<256x256xf64>) {
+  linalg.matmul ins(%A, %B : memref<256x256xf64>, memref<256x256xf64>)
+                outs(%C : memref<256x256xf64>)
+
+[2mAfter:[0m
+[36m$ tile-opt in.mlir --select-tile-sizes=apply=true[0m
+  func.func @conflict_shape(%arg0: memref<5120x1024xf32>, %arg1: memref<1024x5120xf32>, %arg2: memref<5120x5120xf32>) {
+    scf.for %arg3 = %c0 to %c5120 step %c256 {
+      scf.for %arg4 = %c0_0 to %c5120_1 step %c512 {
+        scf.for %arg5 = %c0_2 to %c1024 step %c8 {
+          linalg.matmul ins(%subview, %subview_3 : memref<256x8xf32 (row stride 1024)>, memref<8x512xf32 (row stride 5120)>)
+              outs(%subview_4 : memref<256x512xf32 (row stride 5120)>)
+  func.func @no_conflict(%arg0: memref<2432x2432xf32>, %arg1: memref<2432x2432xf32>, %arg2: memref<2432x2432xf32>) {
+    scf.for %arg3 = %c0 to %c2432 step %c128 {
+      scf.for %arg4 = %c0_0 to %c2432_1 step %c128_2 {
+        scf.for %arg5 = %c0_3 to %c2432_4 step %c64 {
+          linalg.matmul ins(%subview, %subview_5 : memref<128x64xf32 (row stride 2432)>, memref<64x128xf32 (row stride 2432)>)
+              outs(%subview_6 : memref<128x128xf32 (row stride 2432)>)
+  func.func @double_precision(%arg0: memref<256x256xf64>, %arg1: memref<256x256xf64>, %arg2: memref<256x256xf64>) {
+    linalg.matmul ins(%arg0, %arg1 : memref<256x256xf64>, memref<256x256xf64>)
+              outs(%arg2 : memref<256x256xf64>)
+[2mThree scf.for loops (i, j, k) stepping by Mt, Nt, Kt around a smaller matmul on[0m
+[2msubviews. The k loop stays in order, so every C element is summed in the same[0m
+[2morder as before: the transformation is legal and the result is unchanged.[0m
+
+[1m== 4. Run it: build, check against a double-precision reference, time (3 runs) ==[0m
+[2m5120x1024x5120 (conflict):[0m
+[2m(each run builds the kernel and times it: about 10 s; no need to press anything)[0m
+[36m$ scripts/run.sh 5120 1024 5120 0 0 0[0m
+  [1mno cache tile           [0m tile none        PASS (max rel. error 2.28e-06)   [1m   40.2 GFLOP/s[0m
+[36m$ scripts/run.sh 5120 1024 5120 256 256 256[0m
+  [1mL2-fit (largest square) [0m tile 256x256x256 PASS (max rel. error 2.28e-06)   [1m   53.5 GFLOP/s[0m
+[36m$ scripts/run.sh 5120 1024 5120 auto[0m
+  [1mthe pass                [0m tile 256x512x8   PASS (max rel. error 2.28e-06)   [1m   70.2 GFLOP/s[0m
+  -> the pass is 1.74x no cache tile and 1.31x L2-fit
+[2m2432^3 (no conflicts):[0m
+[36m$ scripts/run.sh 2432 2432 2432 0 0 0[0m
+  [1mno cache tile           [0m tile none        PASS (max rel. error 4.32e-06)   [1m   52.8 GFLOP/s[0m
+[36m$ scripts/run.sh 2432 2432 2432 128 128 8[0m
+  [1mColeman-McKinley (L1)   [0m tile 128x128x8   PASS (max rel. error 4.32e-06)   [1m  110.8 GFLOP/s[0m
+[36m$ scripts/run.sh 2432 2432 2432 auto[0m
+  [1mthe pass                [0m tile 128x128x64  PASS (max rel. error 4.32e-06)   [1m  121.6 GFLOP/s[0m
+  -> the pass is 2.30x no cache tile and 1.10x Coleman-McKinley
+[2mSame max error for every tile on each shape: consistent with identical results,[0m
+[2mas expected when tiling keeps each C element's summation order.[0m
+
+[1m== 5. Main result: regret vs the best of an exhaustive sweep, 17 shapes ==[0m
+  Strategy                                  geo-mean   worst
+  L1-fit (largest square in L1)               19.8%     50%
+  L2-fit (largest square in L2)                7.6%     38%
+  Coleman-McKinley, L2                         6.4%     32%
+  Coleman-McKinley, L1                         4.6%     15%
+  Model: capacity + traffic                    6.5%     14%
+  Model: + L1 conflict check                   3.5%     11%
+  Model: + largest-Kt tie-break (the pass)     1.5%      7%
+
+  Held-out shapes (model frozen first): 1% geo-mean, 2% worst.
+  Cost: 14-137 us to choose a tile, vs about 4 hours of sweeping.
+[2mFigures: results/figures/ (fig4_ablation.pdf is this table).[0m
