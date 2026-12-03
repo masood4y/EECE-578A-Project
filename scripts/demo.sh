@@ -11,8 +11,8 @@
 #   1. The input: plain linalg.matmul ops (two held-out shapes, plus an f64
 #      matmul the pass must refuse).
 #   2. The pass chooses: one remark per matmul, a warning for the f64 one.
-#   3. Before and after: the IR with apply=true (three scf.for loops around a
-#      smaller matmul).
+#   3. After: the IR with apply=true (three scf.for loops around a smaller
+#      matmul), and a note on the 8x32 register tile run.sh adds.
 #   4. Run it: correctness check and GFLOP/s for no cache tile, a baseline's
 #      tile, and the pass's tile.
 #   5. The main result: the ablation table over all 17 shapes.
@@ -120,29 +120,33 @@ say "f64: refused with a warning and left unchanged (the model assumes 4-byte f3
 pause
 
 # ---- 3. Before and after -------------------------------------------------------
-step "3. Before and after (apply=true): the pass tiles the matmul itself"
+step "3. After tiling (apply=true): the pass tiles the matmul itself"
 "$TILE_OPT" "$TMP/in.mlir" --select-tile-sizes=apply=true -o "$TMP/after.mlir" 2> /dev/null
-say "Before:"
-ir_outline "$TMP/in.mlir" | sed 's/^/  /'
-echo
+say "Before: the input from step 1 (one linalg.matmul per function)."
 say "After:"
 show "tile-opt in.mlir --select-tile-sizes=apply=true"
 ir_outline "$TMP/after.mlir" | sed 's/^/  /'
 say "Three scf.for loops (i, j, k) stepping by Mt, Nt, Kt around a smaller matmul on"
-say "subviews. The k loop stays in order, so every C element is summed in the same"
-say "order as before: the transformation is legal and the result is unchanged."
+say "subviews. The k loop runs in order, so each C element is summed in the same"
+say "order as before. Step 4 checks the result."
+echo
+say "Second level (run.sh): each cache tile is split into 8x32 register tiles and"
+say "vectorized. An 8x32 block of C is 16 AVX-512 registers (8 rows x 2 x 16 floats);"
+say "it stays in those registers for the whole k loop of the cache tile."
 pause
 
 # ---- 4. Run it -------------------------------------------------------------------
 step "4. Run it: build, check against a double-precision reference, time ($REPS runs)"
 say "5120x1024x5120 (conflict):"
 say "(each run builds the kernel and times it: about 10 s; no need to press anything)"
+say "Expected (exhaustive sweep): the pass about 1.8x no cache tile and 1.3x L2-fit."
 bench "no cache tile" 5120 1024 5120 0 0 0;            g0=$LAST_G
 bench "L2-fit (largest square)" 5120 1024 5120 256 256 256; g1=$LAST_G
 bench "the pass" 5120 1024 5120 auto;                    g2=$LAST_G
 ratios "$g0" "$g1" "$g2" "L2-fit"
 pause
 say "2432^3 (no conflicts):"
+say "Expected (exhaustive sweep): the pass about 2.4x no cache tile and 1.1x Coleman-McKinley."
 bench "no cache tile" 2432 2432 2432 0 0 0;            g0=$LAST_G
 bench "Coleman-McKinley (L1)" 2432 2432 2432 128 128 8;  g1=$LAST_G
 bench "the pass" 2432 2432 2432 auto;                    g2=$LAST_G

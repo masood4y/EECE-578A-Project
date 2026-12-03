@@ -279,34 +279,38 @@ def fig3(data):
 
 # ---- Figure 4: ablation -------------------------------------------------------
 
-def fig4(data):
+def fig4(data, name="fig4_ablation", figsize=(6.2, 2.9), scale=1.0):
     rows = []
-    for name, is_model, fn in ABLATION:
+    for label, is_model, fn in ABLATION:
         rs = [regret(tiles, fn(s)) for s, _, _, tiles in data]
         rs = [r for r in rs if r is not None]
-        rows.append((name, is_model, 100 * gmean_regret(rs), 100 * max(rs)))
-    fig, ax = plt.subplots(figsize=(6.2, 2.9))
-    xmax = max(r[3] for r in rows) * 1.32
+        rows.append((label, is_model, 100 * gmean_regret(rs), 100 * max(rs)))
+    fig, ax = plt.subplots(figsize=figsize)
+    xmax = max(r[3] for r in rows) * 1.25
     pad = 0.012 * xmax
     ys = list(range(len(rows)))[::-1]
-    for y, (name, is_model, gm, worst) in zip(ys, rows):
+    for y, (label, is_model, gm, worst) in zip(ys, rows):
         col = BLUE if is_model else "#b9b7ae"
         ax.barh(y, gm, height=0.55, color=col, zorder=2)
-        ax.plot([worst, worst], [y - 0.27, y + 0.27], color=INK2, linewidth=1.4, zorder=3)
-        ax.text(worst + pad, y, f"{gm:.1f}%", va="center", fontsize=7.5, color=INK,
-                fontweight="bold" if is_model else "normal")
-        ax.text(worst + pad + 0.085 * xmax, y, f"worst {worst:.0f}%", va="center",
-                fontsize=6.5, color=MUTED)
+        # geo-mean at the end of its bar
+        ax.text(gm + pad, y, f"{gm:.1f}%", va="center", fontsize=7.5 * scale, color=INK,
+                fontweight="bold")
+        # worst shape: a tick with its value beside it
+        ax.plot([worst, worst], [y - 0.27, y + 0.27], color=INK2, linewidth=1.4 * scale, zorder=3)
+        ax.text(worst + pad, y, f"worst {worst:.0f}%", va="center",
+                fontsize=6.5 * scale, color=INK2)
     ax.set_yticks(ys, [r[0] for r in rows])
+    ax.tick_params(axis="both", labelsize=8.5 * scale)
     split = sum(1 for r in rows if not r[1])
     ax.axhline(ys[split - 1] - 0.5, color=AXIS, linewidth=0.8)
-    ax.set_xlabel("Regret vs best tile (%): bar and first number = geometric mean; tick = worst shape")
+    ax.set_xlabel("Regret vs best tile (%): bar = geometric mean over shapes; tick = worst shape",
+                  fontsize=8.5 * scale)
     ax.set_xlim(0, xmax)
     style_grid(ax, "x")
     ax.tick_params(axis="y", length=0)
     ax.set_title(f"Baselines (gray) and the model as each rule is added (blue), "
-                 f"{len(data)} shapes", loc="left")
-    save(fig, "fig4_ablation")
+                 f"{len(data)} shapes", loc="left", fontsize=9 * scale)
+    save(fig, name)
 
 
 # ---- Figure 5: Kt sensitivity -------------------------------------------------

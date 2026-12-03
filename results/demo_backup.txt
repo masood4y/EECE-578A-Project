@@ -37,18 +37,8 @@ func.func @double_precision(%A: memref<256x256xf64>, %B: memref<256x256xf64>, %C
 [2mNo-conflict shape: largest Kt that passes the checks (fewer reloads of the C block).[0m
 [2mf64: refused with a warning and left unchanged (the model assumes 4-byte f32).[0m
 
-[1m== 3. Before and after (apply=true): the pass tiles the matmul itself ==[0m
-[2mBefore:[0m
-  func.func @conflict_shape(%A: memref<5120x1024xf32>, %B: memref<1024x5120xf32>, %C: memref<5120x5120xf32>) {
-  linalg.matmul ins(%A, %B : memref<5120x1024xf32>, memref<1024x5120xf32>)
-                outs(%C : memref<5120x5120xf32>)
-  func.func @no_conflict(%A: memref<2432x2432xf32>, %B: memref<2432x2432xf32>, %C: memref<2432x2432xf32>) {
-  linalg.matmul ins(%A, %B : memref<2432x2432xf32>, memref<2432x2432xf32>)
-                outs(%C : memref<2432x2432xf32>)
-  func.func @double_precision(%A: memref<256x256xf64>, %B: memref<256x256xf64>, %C: memref<256x256xf64>) {
-  linalg.matmul ins(%A, %B : memref<256x256xf64>, memref<256x256xf64>)
-                outs(%C : memref<256x256xf64>)
-
+[1m== 3. After tiling (apply=true): the pass tiles the matmul itself ==[0m
+[2mBefore: the input from step 1 (one linalg.matmul per function).[0m
 [2mAfter:[0m
 [36m$ tile-opt in.mlir --select-tile-sizes=apply=true[0m
   func.func @conflict_shape(%arg0: memref<5120x1024xf32>, %arg1: memref<1024x5120xf32>, %arg2: memref<5120x5120xf32>) {
@@ -67,27 +57,33 @@ func.func @double_precision(%A: memref<256x256xf64>, %B: memref<256x256xf64>, %C
     linalg.matmul ins(%arg0, %arg1 : memref<256x256xf64>, memref<256x256xf64>)
               outs(%arg2 : memref<256x256xf64>)
 [2mThree scf.for loops (i, j, k) stepping by Mt, Nt, Kt around a smaller matmul on[0m
-[2msubviews. The k loop stays in order, so every C element is summed in the same[0m
-[2morder as before: the transformation is legal and the result is unchanged.[0m
+[2msubviews. The k loop runs in order, so each C element is summed in the same[0m
+[2morder as before. Step 4 checks the result.[0m
+
+[2mSecond level (run.sh): each cache tile is split into 8x32 register tiles and[0m
+[2mvectorized. An 8x32 block of C is 16 AVX-512 registers (8 rows x 2 x 16 floats);[0m
+[2mit stays in those registers for the whole k loop of the cache tile.[0m
 
 [1m== 4. Run it: build, check against a double-precision reference, time (3 runs) ==[0m
 [2m5120x1024x5120 (conflict):[0m
 [2m(each run builds the kernel and times it: about 10 s; no need to press anything)[0m
+[2mExpected (exhaustive sweep): the pass about 1.8x no cache tile and 1.3x L2-fit.[0m
 [36m$ scripts/run.sh 5120 1024 5120 0 0 0[0m
-  [1mno cache tile           [0m tile none        PASS (max rel. error 2.28e-06)   [1m   40.2 GFLOP/s[0m
+  [1mno cache tile           [0m tile none        PASS (max rel. error 2.28e-06)   [1m   39.5 GFLOP/s[0m
 [36m$ scripts/run.sh 5120 1024 5120 256 256 256[0m
-  [1mL2-fit (largest square) [0m tile 256x256x256 PASS (max rel. error 2.28e-06)   [1m   53.5 GFLOP/s[0m
+  [1mL2-fit (largest square) [0m tile 256x256x256 PASS (max rel. error 2.28e-06)   [1m   51.1 GFLOP/s[0m
 [36m$ scripts/run.sh 5120 1024 5120 auto[0m
-  [1mthe pass                [0m tile 256x512x8   PASS (max rel. error 2.28e-06)   [1m   70.2 GFLOP/s[0m
-  -> the pass is 1.74x no cache tile and 1.31x L2-fit
+  [1mthe pass                [0m tile 256x512x8   PASS (max rel. error 2.28e-06)   [1m   71.2 GFLOP/s[0m
+  -> the pass is 1.80x no cache tile and 1.39x L2-fit
 [2m2432^3 (no conflicts):[0m
+[2mExpected (exhaustive sweep): the pass about 2.4x no cache tile and 1.1x Coleman-McKinley.[0m
 [36m$ scripts/run.sh 2432 2432 2432 0 0 0[0m
-  [1mno cache tile           [0m tile none        PASS (max rel. error 4.32e-06)   [1m   52.8 GFLOP/s[0m
+  [1mno cache tile           [0m tile none        PASS (max rel. error 4.32e-06)   [1m   52.3 GFLOP/s[0m
 [36m$ scripts/run.sh 2432 2432 2432 128 128 8[0m
-  [1mColeman-McKinley (L1)   [0m tile 128x128x8   PASS (max rel. error 4.32e-06)   [1m  110.8 GFLOP/s[0m
+  [1mColeman-McKinley (L1)   [0m tile 128x128x8   PASS (max rel. error 4.32e-06)   [1m  111.4 GFLOP/s[0m
 [36m$ scripts/run.sh 2432 2432 2432 auto[0m
-  [1mthe pass                [0m tile 128x128x64  PASS (max rel. error 4.32e-06)   [1m  121.6 GFLOP/s[0m
-  -> the pass is 2.30x no cache tile and 1.10x Coleman-McKinley
+  [1mthe pass                [0m tile 128x128x64  PASS (max rel. error 4.32e-06)   [1m  118.6 GFLOP/s[0m
+  -> the pass is 2.27x no cache tile and 1.06x Coleman-McKinley
 [2mSame max error for every tile on each shape: consistent with identical results,[0m
 [2mas expected when tiling keeps each C element's summation order.[0m
 
